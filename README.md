@@ -4,7 +4,7 @@
 
 - Skill slug: `pc-build-assistant`
 - 展示名称: `PC Build Assistant`
-- 当前版本: `0.2.0`
+- 当前版本: `0.3.0`
 - 许可证: MIT
 - 价格参考日期: 以所选条目 `price_date` 为准；整包参考日期运行时读取数据文件 metadata
 - 价格来源说明: 数据来自网络公开信息整理，仅供预算参考，不代表实时成交价或可下单价格。
@@ -51,6 +51,7 @@ Skill 中的“热门采用 / 常见装机 / 新兴特色”候选池，只是�
 如果手动运行脚本，可在 Skill 根目录使用标准库 Python 3 直接执行（无需额外第三方依赖）：
 
 ```bash
+python3 -B scripts/refresh_prices.py
 python3 -B scripts/query_components.py --category gpu --budget 5000 --sort tier --limit 20
 python3 -B scripts/check_compatibility.py --strict --require-complete --cpu <cpu-id> --mb <mb-id> --mem <mem-id> --storage <ssd-id> --gpu <gpu-id> --psu <psu-id> --cooler <cooler-id> --case <case-id>
 python3 -B scripts/import_user_catalog.py <draft.json> --validate-only --json
@@ -89,6 +90,7 @@ python3 -B scripts/validate_library.py
 │   ├── hardware-faq.md
 │   ├── hardware-scope.md
 │   ├── liquid-cooling-support.md
+│   ├── live-prices.md
 │   ├── local-model-fit.md
 │   ├── price-history.md
 │   ├── pricing.md
@@ -103,6 +105,7 @@ python3 -B scripts/validate_library.py
     ├── check_compatibility.py
     ├── component_inference.py
     ├── data_loader.py
+    ├── fetch_prices.mjs
     ├── import_user_catalog.py
     ├── model_fit.py
     ├── motherboard_capabilities.py
@@ -111,6 +114,7 @@ python3 -B scripts/validate_library.py
     ├── query_game_fps.py
     ├── query_model_fit.py
     ├── query_price_history.py
+    ├── refresh_prices.py
     └── validate_library.py
 ```
 

@@ -516,7 +516,8 @@ def load_catalog_sections(data_dir):
             if not isinstance(items, list):
                 raise OverlayError("catalog_read_error", f"catalog section must be an array: {section}")
             sections[section] = items
-    return sections
+    from refresh_prices import apply_cached_prices
+    return apply_cached_prices(sections, data_dir)
 
 
 def load_name_aliases(data_dir):

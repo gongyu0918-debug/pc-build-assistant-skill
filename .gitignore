@@ -3,3 +3,4 @@ __pycache__/
 .clawhub/
 .DS_Store
 Thumbs.db
+data/live_prices.json
