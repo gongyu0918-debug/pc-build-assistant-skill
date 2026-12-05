@@ -1,6 +1,0 @@
-__pycache__/
-*.pyc
-.clawhub/
-.DS_Store
-Thumbs.db
-data/live_prices.json
