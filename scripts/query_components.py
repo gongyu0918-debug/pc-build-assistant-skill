@@ -26,6 +26,11 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 from data_loader import load_data_document
+from refresh_prices import (
+    classify_calibration,
+    cpu_sku_key,
+    load_secondary_benchmarks,
+)
 from component_inference import (
     THERMAL_HIGH,
     THERMAL_LOW,
@@ -183,7 +188,12 @@ DISPLAY_NAMES = {
 SUMMARY_BASE_FIELDS = [
     "id", "brand", "model", "brand_en", "model_en", "normalization_status",
     "price", "price_currency", "price_cny", "base_price_cny", "price_status", "price_date", "price_note",
-    "price_age_days", "price_stale", "price_floor_cny", "price_floor_status",
+    "price_age_days", "price_stale", "price_sources", "price_source_tier", "price_packaging",
+    "secondary_price_cny", "secondary_date", "secondary_packaging",
+    "calibration_status", "calibration_spread_percent", "calibration_warning",
+    "price_ceiling_cny", "price_ceiling_median_cny", "price_ceiling_gap_percent",
+    "price_ceiling_status", "price_ceiling_warning",
+    "price_floor_cny", "price_floor_status",
     "price_floor_gap_percent", "price_floor_bottom_decile_cutoff_cny",
     "price_floor_policy", "price_floor_above_candidate_count",
     "price_floor_warning", "spec_conflicts",
@@ -357,6 +367,10 @@ def load_displays():
 
 
 _PRICE_FLOORS = None
+_SECONDARY_BENCHMARKS_CACHE = None
+PRICE_CEILING_MULTIPLIER = 1.50
+PRICE_CEILING_SEVERE_MULTIPLIER = 1.80
+PRICE_CEILING_MIN_GROUP_SIZE = 4
 
 
 def load_price_floors():
@@ -366,6 +380,17 @@ def load_price_floors():
         return _PRICE_FLOORS
     _PRICE_FLOORS = load_data_document(DATA, "price_floors", allow_missing=True)
     return _PRICE_FLOORS
+
+
+def load_secondary_price_benchmarks():
+    """Load fresh secondary spec-group median benchmarks from live_prices.json if available."""
+    global _SECONDARY_BENCHMARKS_CACHE
+    cache_key = str(DATA)
+    if _SECONDARY_BENCHMARKS_CACHE is not None and _SECONDARY_BENCHMARKS_CACHE[0] == cache_key:
+        return _SECONDARY_BENCHMARKS_CACHE[1]
+    benchmarks = load_secondary_benchmarks(DATA)
+    _SECONDARY_BENCHMARKS_CACHE = (cache_key, benchmarks)
+    return benchmarks
 
 
 def normalize_color(value):
@@ -803,15 +828,30 @@ def _storage_trusted_price_floor(rows, item):
     return _parse_int(conservative_floor.get("floor_cny")) or None
 
 
+def _cpu_floor_matches(item, row_model):
+    """Match a CPU catalog item against a price-floor selector without suffix leaks."""
+    target_sku = cpu_sku_key("", row_model)
+    item_sku = cpu_sku_key(item.get("brand", ""), item.get("model", ""))
+    if target_sku and item_sku:
+        if item_sku == target_sku:
+            return True
+        if target_sku in {"INTEL:U-250K", "INTEL:U-250KF", "INTEL:U-270K"} and item_sku == f"{target_sku}PLUS":
+            return True
+        return False
+    text = compact_text(" ".join(str(item.get(k, "")) for k in ("brand", "model", "id")))
+    tokens = _cpu_price_floor_tokens(row_model)
+    return bool(tokens and any(
+        re.search(rf"{re.escape(token)}(?:$|[^A-Z0-9])", text) for token in tokens
+    ))
+
+
 def _trusted_price_floor(category, item):
     """Return a trusted lower price bound for categories with market floor data."""
     floors = load_price_floors()
     if category == "cpu":
-        text = compact_text(" ".join(str(item.get(k, "")) for k in ("brand", "model", "id")))
         rows = sorted(floors.get("cpus", []), key=lambda row: len(compact_text(row.get("model"))), reverse=True)
         for row in rows:
-            tokens = _cpu_price_floor_tokens(row.get("model"))
-            if tokens and any(token in text for token in tokens):
+            if _cpu_floor_matches(item, row.get("model")):
                 return _parse_int(row.get("floor_cny")) or None
     if category == "gpu":
         chip_text = compact_text(" ".join(str(item.get(k, "")) for k in ("chip", "model", "id")))
@@ -869,15 +909,13 @@ def _low_price_floor(category, group_key, group_prices):
 def _price_floor_group_key(category, item, floor_cny):
     """Group candidates covered by the same trusted floor policy."""
     if category == "cpu":
-        text = compact_text(" ".join(str(item.get(k, "")) for k in ("brand", "model", "id")))
         rows = sorted(
             load_price_floors().get("cpus", []),
             key=lambda row: len(compact_text(row.get("model"))),
             reverse=True,
         )
         for row in rows:
-            tokens = _cpu_price_floor_tokens(row.get("model"))
-            if tokens and any(token in text for token in tokens):
+            if _cpu_floor_matches(item, row.get("model")):
                 return ("cpu", compact_text(row.get("model")))
     if category == "gpu":
         key = _outlier_group_key(category, item)
@@ -959,12 +997,187 @@ def _clear_price_floor_annotations(item):
         item.pop(field, None)
 
 
+def _clear_calibration_annotations(item):
+    for field in (
+        "calibration_warning",
+        "price_ceiling_cny", "price_ceiling_median_cny", "price_ceiling_gap_percent",
+        "price_ceiling_status", "price_ceiling_warning",
+        "_calibration_rank",
+    ):
+        item.pop(field, None)
+
+
+def _secondary_benchmark_key(category, item):
+    if category == "cpu":
+        return cpu_sku_key(item.get("brand", ""), item.get("model", ""))
+    if category == "gpu":
+        key = _outlier_group_key("gpu", item)
+        return f"{key[1]}:{key[2]}G" if key else ""
+    if category == "memory":
+        gen = normalize_memory_generation(item.get("generation"))
+        cap = _parse_int(item.get("capacity_gb"))
+        freq = _parse_int(item.get("frequency_mt"))
+        return f"{gen}:{cap}G:{freq}" if gen and cap and freq else ""
+    if category == "storage":
+        cap = _parse_int(item.get("capacity_gb"))
+        if not cap and item.get("capacity_tb"):
+            cap = int(round(_parse_num(item.get("capacity_tb")) * 1000))
+        gen = _parse_int(item.get("pcie_generation"))
+        bucket = 500 if 480 <= cap <= 540 else (int(round(cap / 1000.0) * 1000) if cap >= 900 else 0)
+        return f"PCIE{gen}:{bucket}G" if gen and bucket else ""
+    return ""
+
+
+def _packaging_label(packaging):
+    if packaging == "tray":
+        return "散片"
+    if packaging == "box":
+        return "盒装"
+    return ""
+
+
+def annotate_price_calibration(category, results, explicit_identity=False):
+    """Apply dual-source cross-calibration and dynamic same-spec upper-bound guardrails."""
+    if _QUERY_CURRENCY != "CNY":
+        return results
+
+    benchmarks = load_secondary_price_benchmarks()
+    sec_section = {
+        "cpu": "cpus", "gpu": "gpus", "memory": "memory",
+        "storage": "storage", "mb": "motherboards",
+    }.get(category, "")
+    sec_group_map = benchmarks.get(sec_section, {}) if sec_section else {}
+
+    # Pass 1: Item-level & exact-CPU-SKU dual-source cross-calibration
+    for item in results:
+        _clear_calibration_annotations(item)
+        price = float(_query_price(item) or 0)
+        if price <= 0 or _is_selected_user_quote(item):
+            item["_calibration_rank"] = 0
+            continue
+
+        status = item.get("calibration_status")
+        spread = item.get("calibration_spread_percent")
+        sec_price = item.get("secondary_price_cny")
+        sec_pkg = item.get("secondary_packaging", "unknown")
+
+        # If exact CPU SKU exists in live secondary benchmarks but wasn't bound 1-to-1, calibrate it too.
+        if not status and category == "cpu" and item.get("price_source_tier") != "secondary":
+            sku = _secondary_benchmark_key("cpu", item)
+            bench = sec_group_map.get(sku) if sku else None
+            if isinstance(bench, dict) and bench.get("median_cny"):
+                sec_price = bench["median_cny"]
+                sec_pkg = bench.get("preferred_packaging", "unknown")
+                status, spread = classify_calibration(price, sec_price, packaging=sec_pkg)
+                item["calibration_status"] = status
+                item["calibration_spread_percent"] = spread
+                item["secondary_price_cny"] = sec_price
+                item["secondary_packaging"] = sec_pkg
+                if bench.get("page_date"):
+                    item["secondary_date"] = bench["page_date"]
+
+        pkg_text = _packaging_label(sec_pkg)
+        if status == "dual_verified":
+            item["_calibration_rank"] = -1
+        elif status == "source_spread" and sec_price:
+            item["_calibration_rank"] = 0
+            item["calibration_warning"] = (
+                f"双源存在 {spread:g}% 价差（第二源{pkg_text}参考价 CNY {sec_price:g}），下单前请比价核实。"
+            )
+        elif status == "source_divergence_high" and sec_price:
+            item["_calibration_rank"] = 0 if explicit_identity else 2
+            item["calibration_warning"] = (
+                f"主源报价高于第二源{pkg_text}参考价 {spread:g}%（第二源 CNY {sec_price:g}），"
+                f"疑似虚高或口径差异，{'仅因用户点名保留，' if explicit_identity else '默认不优先推荐，'}下单前请核实现价。"
+            )
+        elif status == "source_divergence_low" and sec_price:
+            item["_calibration_rank"] = 0 if explicit_identity else 1
+            item["calibration_warning"] = (
+                f"主源报价低于第二源{pkg_text}参考价 {spread:g}%（第二源 CNY {sec_price:g}），"
+                f"请核实现价与库存状态。"
+            )
+        else:
+            item["_calibration_rank"] = 0
+
+    # Pass 2: Dynamic same-spec upper-bound guardrail (works offline & online)
+    if category == "cpu":
+        for item in results:
+            price = float(_query_price(item) or 0)
+            floor_cny = item.get("price_floor_cny")
+            if (
+                price <= 0
+                or not floor_cny
+                or _is_selected_user_quote(item)
+                or item.get("calibration_status") == "source_divergence_high"
+            ):
+                continue
+            ratio = price / float(floor_cny)
+            if ratio >= PRICE_CEILING_MULTIPLIER:
+                gap_pct = round((price - float(floor_cny)) / float(floor_cny) * 100.0, 1)
+                item["price_ceiling_cny"] = int(round(float(floor_cny) * PRICE_CEILING_MULTIPLIER))
+                item["price_ceiling_gap_percent"] = gap_pct
+                item["price_ceiling_status"] = "above_sku_baseline"
+                item["price_ceiling_warning"] = (
+                    f"报价高于同型号日低价基线 {gap_pct:g}%（基线 CNY {floor_cny}），疑似虚高，下单前请核实现价。"
+                )
+                if not explicit_identity:
+                    item["_calibration_rank"] = max(item.get("_calibration_rank", 0), 2)
+        return results
+
+    if category in {"gpu", "memory", "storage"}:
+        spec_groups = {}
+        for item in results:
+            if _is_selected_user_quote(item) or _query_price(item) <= 0:
+                continue
+            gkey = _outlier_group_key(category, item)
+            if gkey:
+                spec_groups.setdefault(gkey, []).append(item)
+        for items in spec_groups.values():
+            current_items = _current_market_quotes(items)
+            current_prices = [float(_query_price(it)) for it in current_items if _query_price(it) > 0]
+            sec_key = _secondary_benchmark_key(category, items[0])
+            sec_bench = sec_group_map.get(sec_key) if sec_key else None
+            sec_med = (
+                float(sec_bench["median_cny"])
+                if isinstance(sec_bench, dict) and int(sec_bench.get("count", 0)) >= 2 and sec_bench.get("median_cny")
+                else None
+            )
+            if len(current_prices) >= PRICE_CEILING_MIN_GROUP_SIZE:
+                local_med = median(current_prices)
+                ref_median = median([local_med, sec_med]) if sec_med else local_med
+            elif sec_med is not None:
+                ref_median = sec_med
+            else:
+                continue
+            if ref_median <= 0:
+                continue
+            for item in items:
+                if item.get("calibration_status") == "source_divergence_high":
+                    continue
+                price = float(_query_price(item))
+                ratio = price / ref_median
+                if ratio >= PRICE_CEILING_MULTIPLIER:
+                    gap_pct = round((price - ref_median) / ref_median * 100.0, 1)
+                    item["price_ceiling_median_cny"] = int(round(ref_median))
+                    item["price_ceiling_cny"] = int(round(ref_median * PRICE_CEILING_MULTIPLIER))
+                    item["price_ceiling_gap_percent"] = gap_pct
+                    item["price_ceiling_status"] = "above_group_median"
+                    item["price_ceiling_warning"] = (
+                        f"报价高于同规格当前中位参考价 {gap_pct:g}%（中位约 CNY {int(round(ref_median))}），"
+                        f"疑似虚高，下单前请核实现价。"
+                    )
+                    if not explicit_identity:
+                        penalty = 2 if ratio >= PRICE_CEILING_SEVERE_MULTIPLIER else 1
+                        item["_calibration_rank"] = max(item.get("_calibration_rank", 0), penalty)
+    return results
+
+
 def filter_low_price_outliers(category, results, budget=None, explicit_identity=False):
-    """Annotate and downrank low prices; never remove a usable candidate."""
+    """Annotate and downrank low prices and inflated outliers; never remove a usable candidate."""
     if _QUERY_CURRENCY != "CNY":
         return results
     if category not in {"cpu", "gpu", "storage", "memory"}:
-        return results
+        return annotate_price_calibration(category, results, explicit_identity=explicit_identity)
 
     floor_groups = {}
     for item in results:
@@ -1069,7 +1282,7 @@ def filter_low_price_outliers(category, results, budget=None, explicit_identity=
                 warnings.append(PRICE_FLOOR_VERIFY_WARNING)
             if warnings:
                 item["price_floor_warning"] = "".join(warnings)
-    return results
+    return annotate_price_calibration(category, results, explicit_identity=explicit_identity)
 
 
 def _is_selected_user_quote(item):
@@ -1355,7 +1568,7 @@ def _project_selected_price(item):
     for internal_field in (
         "active_price", "user_price", "user_price_currency", "user_price_date",
         "base_price_status", "base_price_date", "user_quote_note", "_cny_price_suppressed",
-        "_catalog_conflict_fields", "_price_floor_rank", USER_CONFIRMED_SPEC_FIELDS,
+        "_catalog_conflict_fields", "_price_floor_rank", "_calibration_rank", USER_CONFIRMED_SPEC_FIELDS,
     ):
         projected.pop(internal_field, None)
     projected.update({
@@ -1594,13 +1807,13 @@ def _sort_results(results, sort, category=None):
         results.sort(key=lambda x: _tier_sort_key(category, x))
     elif sort in ("desc", "price-desc"):
         results.sort(key=lambda x: (
-            x.get("_price_floor_rank", 0), _query_price(x) <= 0,
-            -_query_price(x), x.get("id", ""),
+            x.get("_price_floor_rank", 0), max(0, x.get("_calibration_rank", 0)),
+            _query_price(x) <= 0, -_query_price(x), x.get("id", ""),
         ))
     else:
         results.sort(key=lambda x: (
-            x.get("_price_floor_rank", 0), _query_price(x) <= 0,
-            _query_price(x), x.get("id", ""),
+            x.get("_price_floor_rank", 0), max(0, x.get("_calibration_rank", 0)),
+            _query_price(x) <= 0, _query_price(x), x.get("id", ""),
         ))
 
 
@@ -2111,7 +2324,16 @@ def _tier_sort_key(category, item):
     """Category-aware tier sort used by the progressive query helper."""
     price = _query_price(item)
     is_stale = bool(item.get("price_stale", _price_freshness(item).get("price_stale", False)))
-    price_key = (item.get("_price_floor_rank", 0), is_stale, price <= 0, price, item.get("id", ""))
+    cal_rank = item.get("_calibration_rank", 0)
+    price_key = (
+        item.get("_price_floor_rank", 0),
+        max(0, cal_rank),
+        is_stale,
+        0 if cal_rank < 0 else 1,
+        price <= 0,
+        price,
+        item.get("id", ""),
+    )
     if category == "cpu":
         return (-_cpu_tier(item), *price_key)
     if category == "gpu":
@@ -2567,6 +2789,30 @@ def _price_note_tag(item):
     return f" [报价备注: {display}]"
 
 
+def _calibration_tag(item):
+    parts = []
+    status = item.get("calibration_status")
+    spread = item.get("calibration_spread_percent")
+    if status == "dual_verified":
+        parts.append(" [双源一致]")
+    elif status == "source_divergence_high" and spread is not None:
+        parts.append(f" [高于第二源{spread:g}%，疑似虚高，请核实现价]")
+    elif status == "source_divergence_low" and spread is not None:
+        parts.append(f" [低于第二源{spread:g}%，请核实现价]")
+    elif status == "source_spread" and spread is not None:
+        parts.append(f" [双源价差{spread:g}%，请比价]")
+    ceiling = item.get("price_ceiling_status")
+    cgap = item.get("price_ceiling_gap_percent")
+    if ceiling in ("above_sku_baseline", "above_group_median") and cgap is not None:
+        parts.append(f" [高于同规格基准{cgap:g}%，疑似虚高]")
+    if item.get("price_source_tier") == "secondary":
+        if item.get("price_packaging") == "tray" or item.get("secondary_packaging") == "tray":
+            parts.append(" [第二源散片参考]")
+        else:
+            parts.append(" [第二源参考]")
+    return "".join(parts)
+
+
 def _print_result_row(category, item, *, detail=False):
     selected_price = item.get("price") or _query_price(item)
     currency = item.get("price_currency", _QUERY_CURRENCY)
@@ -2592,10 +2838,11 @@ def _print_result_row(category, item, *, detail=False):
             floor_tag = " [地板上样本少，请核实现价]"
         else:
             floor_tag = ""
+        cal_tag = _calibration_tag(item)
         print(
             f"  {item.get('id',''):45s} {item.get('brand',''):10s} "
             f"{item.get('model',''):35s} {price:>8s} {color} {extra} "
-            f"{showcase_tag}{stale_tag}{floor_tag}{note_tag}"
+            f"{showcase_tag}{stale_tag}{floor_tag}{cal_tag}{note_tag}"
         )
         return
     price = f"{currency} {selected_price}" if selected_price else "待补价"
@@ -2616,9 +2863,10 @@ def _print_result_row(category, item, *, detail=False):
         floor_tag = " [地板上样本少，请核实现价]"
     else:
         floor_tag = ""
+    cal_tag = _calibration_tag(item)
     print(
         f"  {item['id']:45s} {item.get('brand',''):12s} "
-        f"{item.get('model',''):40s} {price:>8s}{stale_tag}{floor_tag}{note_tag}"
+        f"{item.get('model',''):40s} {price:>8s}{stale_tag}{floor_tag}{cal_tag}{note_tag}"
     )
 
 

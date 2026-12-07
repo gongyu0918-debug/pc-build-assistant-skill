@@ -1,11 +1,11 @@
 # 装机助手 Skill（PC Build Assistant）
 
-[![Version](https://img.shields.io/badge/version-0.3.0-blue)](https://github.com/gongyu0918-debug/pc-build-assistant-skill/releases/tag/v0.3.0)
+[![Version](https://img.shields.io/badge/version-0.4.0-blue)](https://github.com/gongyu0918-debug/pc-build-assistant-skill/releases/tag/v0.4.0)
 [![ClawHub downloads: 6,440](https://img.shields.io/badge/ClawHub%20downloads-6%2C440-2f80ed)](https://clawhub.ai/gongyu0918-debug/skills/pc-builder-assistant)
 [![SkillHub downloads: 39,475](https://img.shields.io/badge/SkillHub%20downloads-39%2C475-2f855a)](https://skillhub.cn/skills/user_f3d82da7/zhuangji-assistant-skill)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-让 AI 像熟悉中文 DIY 硬件市场的装机工程师一样，基于 **8,393 条本地配件规格库、3 天按需实时报价刷新和自动兼容严检**，帮你完成台式机预算装机、旧机升级、配置单排雷、游戏帧率参考与本地大模型显存/内存选型（同时支持英文配单与问答）。
+让 AI 像熟悉中文 DIY 硬件市场的装机工程师一样，基于 **8,401 条本地配件规格库、双源 3 天按需实时报价刷新、双向价格校准与自动兼容严检**，帮你完成台式机预算装机、旧机升级、配置单排雷、游戏帧率参考与本地大模型显存/内存选型（同时支持英文配单与问答）。
 
 ## 它解决什么问题
 
@@ -17,7 +17,7 @@
 
 - **整机配单与预算闭合**：覆盖核显办公、2K/4K 游戏与直播、剪辑/3D 生产力、本地 AI、纯白/黑无光海景房及 mATX/ITX 主机；逐行列清八大件具体型号、核心规格、参考单价、整机总价与预算差额，不漏算机箱或拿区间糊弄预算。
 - **自动兼容严检与排雷**：自动校验平台插槽、DDR 代际、主板版型与机箱限长、散热限高/冷排、电源功率与 16Pin 供电，以及按需检查采集卡 PCIe 槽、USB4/雷电接口；发现硬冲突直接换件，缺失尺寸字段如实单列复核项，不粉饰“完全兼容”。
-- **3 天按需报价刷新 + 涨跌对比 + 导入自有报价**：报价未满 3 天零网络请求秒级响应，满 3 天自动按需更新过期品类；支持回看近几个版本的历史价格涨跌，也支持直接发文字或报价单截图，按你自己的渠道或外币价格配单。
+- **双源 3 天按需报价刷新 + 双向校准 + 导入自有报价**：报价未满 3 天零网络请求秒级响应，满 3 天自动拉取双源公开渠道并做交叉核价（双源一致优先、异常虚高或低价自动降权提示，主源波动时自动容灾兜底）；支持回看历史版本涨跌，也支持直接发文字或报价单截图，按你自己的渠道或外币价格配单。
 - **游戏帧率 & 本地大模型双向选型**：基于实测基线给出游戏帧率区间参考；既可由显卡显存/系统内存评估能跑多大的本地模型（7B/14B/32B/70B），也可由目标参数量反推显卡候选。
 
 ## 怎么安装
@@ -47,6 +47,6 @@
 
 ## 版本与许可
 
-- 当前版本：**`0.3.0`**（Skill slug：`pc-build-assistant`，展示名称：`PC Build Assistant`；更新历史见 [GitHub Releases](https://github.com/gongyu0918-debug/pc-build-assistant-skill/releases)）。
+- 当前版本：**`0.4.0`**（Skill slug：`pc-build-assistant`，展示名称：`PC Build Assistant`；更新历史见 [GitHub Releases](https://github.com/gongyu0918-debug/pc-build-assistant-skill/releases)）。
 - 开源协议：[MIT License](LICENSE)（同作者姐妹仓库：[中文公文写作 Skill](https://github.com/gongyu0918-debug/chinese-official-writing-skill)、[中文论文写作 Skill](https://github.com/gongyu0918-debug/chinese-academic-writing-skill)）。
 - 问题反馈：请提交 [GitHub Issue](https://github.com/gongyu0918-debug/pc-build-assistant-skill/issues)。
