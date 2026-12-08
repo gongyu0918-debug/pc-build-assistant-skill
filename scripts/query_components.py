@@ -42,6 +42,7 @@ from component_inference import (
     infer_cpu_integrated_graphics,
     infer_gpu_cooling,
     infer_gpu_vram,
+    infer_memory_module_count,
     normalize_memory_generation,
     normalize_memory_generations,
     normalize_display_output,
@@ -91,6 +92,9 @@ DISPLAY_CATEGORIES = {"display", "monitor"}
 FAN_CATEGORIES = {"fan"}
 DEFAULT_QUERY_LIMIT = 20
 PRICE_STALE_AFTER_DAYS = 14
+PRICE_FLOOR_STALE_AFTER_DAYS = 14
+PRICE_FLOOR_DEEP_BELOW_GAP_PERCENT = 10.0
+DYNAMIC_SECONDARY_FLOOR_RATIO = 0.92
 PRICE_FLOOR_SPARSE_ABOVE_COUNT = 3
 PRICE_FLOOR_VERIFY_WARNING = "价格变化大，数据更新可能不及时，请及时核对现价。"
 
@@ -194,6 +198,7 @@ SUMMARY_BASE_FIELDS = [
     "price_ceiling_cny", "price_ceiling_median_cny", "price_ceiling_gap_percent",
     "price_ceiling_status", "price_ceiling_warning",
     "price_floor_cny", "price_floor_status",
+    "price_floor_source", "price_floor_date", "price_floor_stale",
     "price_floor_gap_percent", "price_floor_bottom_decile_cutoff_cny",
     "price_floor_policy", "price_floor_above_candidate_count",
     "price_floor_warning", "spec_conflicts",
@@ -871,19 +876,66 @@ def _trusted_price_floor(category, item):
     if category == "memory":
         generation = normalize_memory_generation(item.get("generation"))
         capacity = _parse_int(item.get("capacity_gb"))
-        modules = _parse_int(item.get("module_count"))
+        modules = _parse_int(item.get("module_count")) or _parse_int(infer_memory_module_count(item))
         for row in floors.get("memory", []):
             if generation != normalize_memory_generation(row.get("generation")):
                 continue
             if not _same_capacity(capacity, row.get("capacity_gb")):
                 continue
             row_modules = _parse_int(row.get("module_count"))
-            if row_modules and modules and modules != row_modules:
+            if row_modules and modules != row_modules:
                 continue
             return _parse_int(row.get("floor_cny")) or None
     if category == "storage":
         return _storage_trusted_price_floor(floors.get("storage", []), item)
     return None
+
+
+def _price_floor_freshness(category, as_of=None):
+    """Return age and 14-day staleness status for the bundled static price floor."""
+    metadata = (load_price_floors() or {}).get("metadata") or {}
+    date_field = {
+        "cpu": "cpu_price_date",
+        "gpu": "gpu_price_date",
+        "memory": "memory_price_date",
+        "storage": "storage_price_date",
+    }.get(category, "price_date")
+    raw_date = metadata.get(date_field) or metadata.get("price_date")
+    if not raw_date:
+        return {"price_floor_date": None, "price_floor_age_days": None, "price_floor_stale": False}
+    try:
+        floor_date = date.fromisoformat(str(raw_date))
+    except ValueError:
+        return {"price_floor_date": str(raw_date), "price_floor_age_days": None, "price_floor_stale": False}
+    reference = as_of or date.today()
+    age_days = max(0, (reference - floor_date).days)
+    return {
+        "price_floor_date": floor_date.isoformat(),
+        "price_floor_age_days": age_days,
+        "price_floor_stale": age_days > PRICE_FLOOR_STALE_AFTER_DAYS,
+    }
+
+
+def _dynamic_secondary_floor(category, item, sec_group_map):
+    """Derive a conservative live lower bound from fresh secondary spec benchmarks."""
+    if not sec_group_map:
+        return None, None
+    if category == "gpu" and _is_floorless_volatile_gpu(item):
+        return None, None
+    sec_key = _secondary_benchmark_key(category, item)
+    bench = sec_group_map.get(sec_key) if sec_key else None
+    if not isinstance(bench, dict):
+        return None, None
+    min_count = 1 if category == "cpu" else 2
+    if int(bench.get("count", 0)) < min_count:
+        return None, None
+    raw_min = bench.get("min_cny")
+    if not raw_min or float(raw_min) <= 0:
+        return None, None
+    dyn_floor = int(round(float(raw_min) * DYNAMIC_SECONDARY_FLOOR_RATIO))
+    if dyn_floor <= 0:
+        return None, None
+    return dyn_floor, bench.get("page_date")
 
 
 def _low_price_floor(category, group_key, group_prices):
@@ -989,10 +1041,11 @@ def _popular_brand_market_shift(items, floor_cny):
 
 def _clear_price_floor_annotations(item):
     for field in (
-        "price_floor_cny", "price_floor_status", "price_floor_gap_percent",
-        "price_floor_bottom_decile_cutoff_cny", "price_floor_policy",
-        "price_floor_above_candidate_count", "price_floor_warning",
-        "_price_floor_rank",
+        "price_floor_cny", "price_floor_status",
+        "price_floor_source", "price_floor_date", "price_floor_stale",
+        "price_floor_gap_percent", "price_floor_bottom_decile_cutoff_cny",
+        "price_floor_policy", "price_floor_above_candidate_count",
+        "price_floor_warning", "_price_floor_rank",
     ):
         item.pop(field, None)
 
@@ -1036,19 +1089,17 @@ def _packaging_label(packaging):
     return ""
 
 
-def annotate_price_calibration(category, results, explicit_identity=False):
-    """Apply dual-source cross-calibration and dynamic same-spec upper-bound guardrails."""
-    if _QUERY_CURRENCY != "CNY":
-        return results
-
+def _secondary_section_map(category):
     benchmarks = load_secondary_price_benchmarks()
     sec_section = {
         "cpu": "cpus", "gpu": "gpus", "memory": "memory",
         "storage": "storage", "mb": "motherboards",
     }.get(category, "")
-    sec_group_map = benchmarks.get(sec_section, {}) if sec_section else {}
+    return benchmarks.get(sec_section, {}) if sec_section else {}
 
-    # Pass 1: Item-level & exact-CPU-SKU dual-source cross-calibration
+
+def _annotate_dual_source_matches(category, results, sec_group_map, explicit_identity=False):
+    """Pass 1: Item-level & exact-CPU-SKU dual-source cross-calibration."""
     for item in results:
         _clear_calibration_annotations(item)
         price = float(_query_price(item) or 0)
@@ -1098,8 +1149,11 @@ def annotate_price_calibration(category, results, explicit_identity=False):
             )
         else:
             item["_calibration_rank"] = 0
+    return results
 
-    # Pass 2: Dynamic same-spec upper-bound guardrail (works offline & online)
+
+def _annotate_price_ceilings(category, results, sec_group_map, explicit_identity=False):
+    """Pass 2: Dynamic same-spec upper-bound guardrail (works offline & online)."""
     if category == "cpu":
         for item in results:
             price = float(_query_price(item) or 0)
@@ -1108,8 +1162,11 @@ def annotate_price_calibration(category, results, explicit_identity=False):
                 price <= 0
                 or not floor_cny
                 or _is_selected_user_quote(item)
-                or item.get("calibration_status") == "source_divergence_high"
+                or item.get("calibration_status") in ("source_divergence_high", "dual_verified")
             ):
+                continue
+            # Do not let an expired offline static floor falsely accuse a fresh CPU quote of inflation.
+            if item.get("price_floor_stale") and not _price_freshness(item).get("price_stale", False):
                 continue
             ratio = price / float(floor_cny)
             if ratio >= PRICE_CEILING_MULTIPLIER:
@@ -1152,7 +1209,7 @@ def annotate_price_calibration(category, results, explicit_identity=False):
             if ref_median <= 0:
                 continue
             for item in items:
-                if item.get("calibration_status") == "source_divergence_high":
+                if item.get("calibration_status") in ("source_divergence_high", "dual_verified"):
                     continue
                 price = float(_query_price(item))
                 ratio = price / ref_median
@@ -1172,38 +1229,83 @@ def annotate_price_calibration(category, results, explicit_identity=False):
     return results
 
 
+def annotate_price_calibration(category, results, explicit_identity=False):
+    """Apply dual-source cross-calibration and dynamic same-spec upper-bound guardrails."""
+    if _QUERY_CURRENCY != "CNY":
+        return results
+    sec_group_map = _secondary_section_map(category)
+    _annotate_dual_source_matches(category, results, sec_group_map, explicit_identity=explicit_identity)
+    return _annotate_price_ceilings(category, results, sec_group_map, explicit_identity=explicit_identity)
+
+
 def filter_low_price_outliers(category, results, budget=None, explicit_identity=False):
     """Annotate and downrank low prices and inflated outliers; never remove a usable candidate."""
     if _QUERY_CURRENCY != "CNY":
         return results
+    sec_group_map = _secondary_section_map(category)
+    _annotate_dual_source_matches(category, results, sec_group_map, explicit_identity=explicit_identity)
     if category not in {"cpu", "gpu", "storage", "memory"}:
-        return annotate_price_calibration(category, results, explicit_identity=explicit_identity)
+        return _annotate_price_ceilings(category, results, sec_group_map, explicit_identity=explicit_identity)
+
+    floor_freshness = _price_floor_freshness(category)
+    static_floor_date = floor_freshness["price_floor_date"]
+    static_floor_stale = bool(floor_freshness["price_floor_stale"])
 
     floor_groups = {}
     for item in results:
         _clear_price_floor_annotations(item)
-        trusted_floor = _trusted_price_floor(category, item)
-        if not trusted_floor:
-            if category == "gpu" and _is_floorless_volatile_gpu(item):
-                item.update({
-                    "price_floor_status": "not_set_volatile",
-                    "price_floor_policy": "verify_current_price",
-                    "price_floor_warning": "当前不设可信价格地板；" + PRICE_FLOOR_VERIFY_WARNING,
-                    "_price_floor_rank": 0,
-                })
-            continue
-        key = _price_floor_group_key(category, item, trusted_floor)
-        floor_groups.setdefault(key, []).append(item)
-        item["price_floor_cny"] = trusted_floor
+        static_floor = _trusted_price_floor(category, item)
+        dyn_floor, dyn_date = _dynamic_secondary_floor(category, item, sec_group_map)
 
-    for items in floor_groups.values():
-        floor_cny = int(items[0]["price_floor_cny"])
+        effective_floor = None
+        floor_source = None
+        floor_date = None
+        floor_stale = False
+
+        if static_floor:
+            if static_floor_stale and dyn_floor:
+                effective_floor = dyn_floor
+                floor_source = "dynamic_dual_source"
+                floor_date = dyn_date
+                floor_stale = False
+            else:
+                effective_floor = static_floor
+                floor_source = "static_daily_low"
+                floor_date = static_floor_date
+                floor_stale = static_floor_stale
+        elif category == "gpu" and _is_floorless_volatile_gpu(item):
+            item.update({
+                "price_floor_status": "not_set_volatile",
+                "price_floor_policy": "verify_current_price",
+                "price_floor_warning": "当前不设可信价格地板；" + PRICE_FLOOR_VERIFY_WARNING,
+                "_price_floor_rank": 0,
+            })
+            continue
+        elif dyn_floor:
+            effective_floor = dyn_floor
+            floor_source = "dynamic_dual_source"
+            floor_date = dyn_date
+            floor_stale = False
+        else:
+            continue
+
+        key = (_price_floor_group_key(category, item, effective_floor), effective_floor, floor_source, floor_stale)
+        floor_groups.setdefault(key, []).append(item)
+        item["price_floor_cny"] = effective_floor
+        item["price_floor_source"] = floor_source
+        if floor_date:
+            item["price_floor_date"] = floor_date
+        item["price_floor_stale"] = floor_stale
+
+    for (_, floor_cny, floor_source, floor_stale), items in floor_groups.items():
+        floor_cny = int(floor_cny)
         channel_items = [
             item for item in items
             if not _is_selected_user_quote(item) and _query_price(item) > 0
         ]
         current_market_items = _current_market_quotes(channel_items)
         channel_prices = sorted(float(_query_price(item)) for item in current_market_items)
+        current_median = median(channel_prices) if channel_prices else None
         bottom_decile_count = max(1, (len(channel_prices) + 9) // 10) if channel_prices else 0
         bottom_decile_cutoff = (
             channel_prices[bottom_decile_count - 1] if bottom_decile_count else None
@@ -1212,17 +1314,42 @@ def filter_low_price_outliers(category, results, budget=None, explicit_identity=
         market_shift, popular_count, popular_below = _popular_brand_market_shift(
             current_market_items, floor_cny
         )
-        sparse_above = above_count < PRICE_FLOOR_SPARSE_ABOVE_COUNT
+        sparse_above = (
+            (above_count == 0)
+            if category == "cpu"
+            else (above_count < PRICE_FLOOR_SPARSE_ABOVE_COUNT)
+        )
         for item in items:
             price = float(_query_price(item))
             below_floor = bool(price and price < floor_cny)
-            stale_below_floor = bool(
-                below_floor and _price_freshness(item).get("price_stale", False)
-            )
+            is_stale_item = bool(_price_freshness(item).get("price_stale", False))
+            stale_below_floor = bool(below_floor and is_stale_item)
             gap_percent = round(max(0.0, (floor_cny - price) / floor_cny * 100), 1) if price else 0.0
+            is_user_quote = _is_selected_user_quote(item)
+            is_dual_verified_fresh = bool(
+                item.get("calibration_status") == "dual_verified" and not is_stale_item
+            )
+            in_bottom_decile = bool(bottom_decile_cutoff is not None and price <= bottom_decile_cutoff)
+            shifted_normal = bool(
+                market_shift
+                and not stale_below_floor
+                and current_median is not None
+                and price >= current_median * 0.85
+            )
+            stale_floor_shield = bool(
+                floor_stale
+                and not stale_below_floor
+                and item.get("calibration_status") != "source_divergence_low"
+                and (current_median is None or price >= current_median * 0.75)
+            )
             deep_below_floor = bool(
-                below_floor and bottom_decile_cutoff is not None
-                and price <= bottom_decile_cutoff
+                below_floor
+                and gap_percent >= PRICE_FLOOR_DEEP_BELOW_GAP_PERCENT
+                and in_bottom_decile
+                and not is_user_quote
+                and not is_dual_verified_fresh
+                and not shifted_normal
+                and not stale_floor_shield
             )
             item["price_floor_above_candidate_count"] = above_count
             item["price_floor_status"] = (
@@ -1237,7 +1364,7 @@ def filter_low_price_outliers(category, results, budget=None, explicit_identity=
 
             if deep_below_floor:
                 warnings.append(
-                    f"该候选低于可信价格地板，且位于同品类当前报价最低 10% 区间"
+                    f"该候选低于可信价格地板 {gap_percent:g}%，且位于同品类当前报价最低 10% 区间"
                     f"（分界约 CNY {bottom_decile_cutoff:g}）。"
                 )
                 if explicit_identity:
@@ -1252,7 +1379,7 @@ def filter_low_price_outliers(category, results, budget=None, explicit_identity=
                 if explicit_identity:
                     item["price_floor_policy"] = "named_request_exception"
                     warnings.append("因用户点名保留为可选项。")
-                elif _is_selected_user_quote(item):
+                elif is_user_quote:
                     item["price_floor_policy"] = "user_quote"
                 elif stale_below_floor:
                     item["price_floor_policy"] = "stale_below_floor_not_current"
@@ -1260,6 +1387,18 @@ def filter_low_price_outliers(category, results, budget=None, explicit_identity=
                     warnings.append(
                         "报价已超过14天且低于可信地板，只能作为历史备选，不能用于当前市场下移判断或预算补齐。"
                     )
+                elif is_dual_verified_fresh:
+                    item["price_floor_policy"] = "dual_verified_market_price"
+                    sec_ref = item.get("secondary_price_cny")
+                    warnings.append(
+                        f"但已通过双源实时报价核实一致（第二源参考价 CNY {sec_ref:g}），允许正常推荐。"
+                        if sec_ref else "但已通过双源实时报价核实一致，允许正常推荐。"
+                    )
+                elif floor_stale:
+                    item["price_floor_policy"] = "stale_floor_reference_only"
+                    item["_price_floor_rank"] = 0 if gap_percent < PRICE_FLOOR_DEEP_BELOW_GAP_PERCENT else 1
+                    date_hint = f"（{item['price_floor_date']}）" if item.get("price_floor_date") else ""
+                    warnings.append(f"静态参考地板已超过14天{date_hint}，当前仅作弱参考。")
                 elif market_shift:
                     item["price_floor_policy"] = "popular_market_fallback"
                     warnings.append(
@@ -1276,13 +1415,13 @@ def filter_low_price_outliers(category, results, budget=None, explicit_identity=
             else:
                 item["price_floor_policy"] = "preferred_above_floor"
 
-            if sparse_above:
+            if sparse_above and not is_dual_verified_fresh:
                 warnings.append(f"同组地板之上仅有 {above_count} 个可用商品，样本较少。")
-            if below_floor or sparse_above:
+            if (below_floor or (sparse_above and not is_dual_verified_fresh)):
                 warnings.append(PRICE_FLOOR_VERIFY_WARNING)
             if warnings:
                 item["price_floor_warning"] = "".join(warnings)
-    return annotate_price_calibration(category, results, explicit_identity=explicit_identity)
+    return _annotate_price_ceilings(category, results, sec_group_map, explicit_identity=explicit_identity)
 
 
 def _is_selected_user_quote(item):
@@ -2813,6 +2952,24 @@ def _calibration_tag(item):
     return "".join(parts)
 
 
+def _floor_tag(item):
+    status = item.get("price_floor_status")
+    policy = item.get("price_floor_policy")
+    if status == "deep_below":
+        return " [低于地板且处同品类最低10%，默认不推荐]"
+    if status == "below":
+        if policy == "dual_verified_market_price":
+            return " [低于静态地板，双源已核实]"
+        if policy == "stale_floor_reference_only":
+            return " [静态地板已过期，仅作参考]"
+        return " [低于价格地板，请核实现价]"
+    if status == "not_set_volatile":
+        return " [价格波动大，请核实现价]"
+    if item.get("price_floor_warning"):
+        return " [地板上样本少，请核实现价]"
+    return ""
+
+
 def _print_result_row(category, item, *, detail=False):
     selected_price = item.get("price") or _query_price(item)
     currency = item.get("price_currency", _QUERY_CURRENCY)
@@ -2828,16 +2985,7 @@ def _print_result_row(category, item, *, detail=False):
             else (" [价格超过14天]" if item.get("price_stale") else "")
         )
         note_tag = _price_note_tag(item)
-        if item.get("price_floor_status") == "deep_below":
-            floor_tag = " [低于地板且处同品类最低10%，默认不推荐]"
-        elif item.get("price_floor_status") == "below":
-            floor_tag = " [低于价格地板，请核实现价]"
-        elif item.get("price_floor_status") == "not_set_volatile":
-            floor_tag = " [价格波动大，请核实现价]"
-        elif item.get("price_floor_warning"):
-            floor_tag = " [地板上样本少，请核实现价]"
-        else:
-            floor_tag = ""
+        floor_tag = _floor_tag(item)
         cal_tag = _calibration_tag(item)
         print(
             f"  {item.get('id',''):45s} {item.get('brand',''):10s} "
@@ -2853,16 +3001,7 @@ def _print_result_row(category, item, *, detail=False):
         else (" [价格超过14天]" if item.get("price_stale") else "")
     )
     note_tag = _price_note_tag(item)
-    if item.get("price_floor_status") == "deep_below":
-        floor_tag = " [低于地板且处同品类最低10%，默认不推荐]"
-    elif item.get("price_floor_status") == "below":
-        floor_tag = " [低于价格地板，请核实现价]"
-    elif item.get("price_floor_status") == "not_set_volatile":
-        floor_tag = " [价格波动大，请核实现价]"
-    elif item.get("price_floor_warning"):
-        floor_tag = " [地板上样本少，请核实现价]"
-    else:
-        floor_tag = ""
+    floor_tag = _floor_tag(item)
     cal_tag = _calibration_tag(item)
     print(
         f"  {item['id']:45s} {item.get('brand',''):12s} "

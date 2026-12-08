@@ -1,6 +1,6 @@
 # 装机助手 Skill（PC Build Assistant）
 
-[![Version](https://img.shields.io/badge/version-0.4.0-blue)](https://github.com/gongyu0918-debug/pc-build-assistant-skill/releases/tag/v0.4.0)
+[![Version](https://img.shields.io/badge/version-0.5.0-blue)](https://github.com/gongyu0918-debug/pc-build-assistant-skill/releases/tag/v0.5.0)
 [![ClawHub downloads: 6,440](https://img.shields.io/badge/ClawHub%20downloads-6%2C440-2f80ed)](https://clawhub.ai/gongyu0918-debug/skills/pc-builder-assistant)
 [![SkillHub downloads: 39,475](https://img.shields.io/badge/SkillHub%20downloads-39%2C475-2f855a)](https://skillhub.cn/skills/user_f3d82da7/zhuangji-assistant-skill)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -47,6 +47,6 @@
 
 ## 版本与许可
 
-- 当前版本：**`0.4.0`**（Skill slug：`pc-build-assistant`，展示名称：`PC Build Assistant`；更新历史见 [GitHub Releases](https://github.com/gongyu0918-debug/pc-build-assistant-skill/releases)）。
+- 当前版本：**`0.5.0`**（Skill slug：`pc-build-assistant`，展示名称：`PC Build Assistant`；更新历史见 [GitHub Releases](https://github.com/gongyu0918-debug/pc-build-assistant-skill/releases)）。
 - 开源协议：[MIT License](LICENSE)（同作者姐妹仓库：[中文公文写作 Skill](https://github.com/gongyu0918-debug/chinese-official-writing-skill)、[中文论文写作 Skill](https://github.com/gongyu0918-debug/chinese-academic-writing-skill)）。
 - 问题反馈：请提交 [GitHub Issue](https://github.com/gongyu0918-debug/pc-build-assistant-skill/issues)。

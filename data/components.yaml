@@ -27302,7 +27302,7 @@ memory:
   price_status: channel_quote
   price_date: '2026-12-07'
   generation: DDR5
-  capacity_gb: 64
+  capacity_gb: 48
   module_count: 2
   frequency_mt: 6400
   timing: C30
