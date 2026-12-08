@@ -1,8 +1,8 @@
 # 装机助手 Skill（PC Build Assistant）
 
 [![Version](https://img.shields.io/badge/version-0.5.0-blue)](https://github.com/gongyu0918-debug/pc-build-assistant-skill/releases/tag/v0.5.0)
-[![ClawHub downloads: 6,440](https://img.shields.io/badge/ClawHub%20downloads-6%2C440-2f80ed)](https://clawhub.ai/gongyu0918-debug/skills/pc-builder-assistant)
-[![SkillHub downloads: 39,475](https://img.shields.io/badge/SkillHub%20downloads-39%2C475-2f855a)](https://skillhub.cn/skills/user_f3d82da7/zhuangji-assistant-skill)
+[![ClawHub downloads: 6,446](https://img.shields.io/badge/ClawHub%20downloads-6%2C446-2f80ed)](https://clawhub.ai/gongyu0918-debug/skills/pc-builder-assistant)
+[![SkillHub downloads: 40,413](https://img.shields.io/badge/SkillHub%20downloads-40%2C413-2f855a)](https://skillhub.cn/skills/user_f3d82da7/zhuangji-assistant-skill)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 让 AI 像熟悉中文 DIY 硬件市场的装机工程师一样，基于 **8,401 条本地配件规格库、双源 3 天按需实时报价刷新、双向价格校准与自动兼容严检**，帮你完成台式机预算装机、旧机升级、配置单排雷、游戏帧率参考与本地大模型显存/内存选型（同时支持英文配单与问答）。
