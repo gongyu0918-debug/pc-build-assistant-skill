@@ -115,7 +115,7 @@ class QuerySpec:
     chipset: str | None = None
     memory_gen: str | None = None
     form_factor: str | None = None
-    max_length: int | None = None
+    max_length_mm: int | None = None
     max_cooler_height: int | None = None
     gpu_cooling: str | None = "air"
     gpu_chip: str | None = None
@@ -1725,17 +1725,17 @@ def _project_selected_price(item):
     return projected
 
 
-def _matches_max_length(section, item, max_length):
-    if not max_length:
+def _matches_max_length(section, item, max_length_mm):
+    if not max_length_mm:
         return True
     if section == "gpus":
         if "length_mm" in item.get("spec_conflicts", []):
             return False
         length = _parse_num(item.get("length_mm"))
-        return bool(length) and length <= _parse_num(max_length)
+        return bool(length) and length <= _parse_num(max_length_mm)
     if section == "cases":
         limit = _parse_num(item.get("gpu_length_mm"))
-        return bool(limit) and limit >= _parse_num(max_length)
+        return bool(limit) and limit >= _parse_num(max_length_mm)
     return True
 
 
@@ -1994,7 +1994,7 @@ def _query_cases(spec):
             continue
         if not _matches_form_factor("cases", item, spec.form_factor):
             continue
-        if not _matches_max_length("cases", item, spec.max_length):
+        if not _matches_max_length("cases", item, spec.max_length_mm):
             continue
         if spec.color and not color_matches(item, spec.color):
             continue
@@ -2122,7 +2122,7 @@ def _query_core_components(spec):
                 continue
             if spec.form_factor and not _matches_form_factor(sec, item, spec.form_factor):
                 continue
-            if not _matches_max_length(sec, item, spec.max_length):
+            if not _matches_max_length(sec, item, spec.max_length_mm):
                 continue
             if sec == "coolers" and not _matches_max_cooler_height(item, spec.max_cooler_height):
                 continue
@@ -2172,7 +2172,7 @@ def _query_core_components(spec):
 def query(category=None, budget=None, platform=None, color=None,
           rgb=None, limit=DEFAULT_QUERY_LIMIT, has_price_only=True, showcase=None,
           include_legacy=False, sort="asc", socket=None, chipset=None,
-          memory_gen=None, form_factor=None, max_length=None, max_cooler_height=None,
+          memory_gen=None, form_factor=None, max_length_mm=None, max_cooler_height=None,
           gpu_cooling="air",
           gpu_chip=None, min_vram=None, min_capacity=None, include_workstation_gpu=False,
           resolution=None, min_refresh=None, air_flow=None, dust_filter=None,
@@ -2197,7 +2197,7 @@ def query(category=None, budget=None, platform=None, color=None,
         chipset=chipset,
         memory_gen=memory_gen,
         form_factor=form_factor,
-        max_length=max_length,
+        max_length_mm=max_length_mm,
         max_cooler_height=max_cooler_height,
         gpu_cooling=None if gpu_cooling == "any" else gpu_cooling,
         gpu_chip=gpu_chip,
@@ -2494,7 +2494,7 @@ def _tier_sort_key(category, item):
 
 def query_all(budget=None, platform=None, color=None, rgb=None, limit=5,
               has_price_only=True, include_legacy=False, sort="asc", socket=None,
-              chipset=None, memory_gen=None, form_factor=None, max_length=None,
+              chipset=None, memory_gen=None, form_factor=None, max_length_mm=None,
               gpu_cooling="air", gpu_chip=None, min_vram=None, min_capacity=None,
               include_workstation_gpu=False, showcase=None, air_flow=None, dust_filter=None,
               model=None, item_id=None, max_capacity=None, integrated_graphics=None,
@@ -2517,7 +2517,7 @@ def query_all(budget=None, platform=None, color=None, rgb=None, limit=5,
             chipset=chipset,
             memory_gen=memory_gen,
             form_factor=form_factor,
-            max_length=max_length,
+            max_length_mm=max_length_mm,
             gpu_cooling=gpu_cooling,
             gpu_chip=gpu_chip,
             min_vram=min_vram,
@@ -2789,13 +2789,22 @@ def _build_parser():
 
 
 def _validate_cli_args(parser, args):
-    for name in (
-        "budget", "max_length", "max_cooler_height", "min_vram", "min_capacity", "max_capacity",
-        "fan_size", "radiator_bundle", "min_refresh", "min_pcie_slots", "limit",
-    ):
-        value = getattr(args, name)
+    positive_checks = (
+        ("--budget", args.budget),
+        ("--max-length", args.max_length),
+        ("--max-cooler-height", args.max_cooler_height),
+        ("--min-vram", args.min_vram),
+        ("--min-capacity", args.min_capacity),
+        ("--max-capacity", args.max_capacity),
+        ("--fan-size", args.fan_size),
+        ("--radiator-bundle", args.radiator_bundle),
+        ("--min-refresh", args.min_refresh),
+        ("--min-pcie-slots", args.min_pcie_slots),
+        ("--limit", args.limit),
+    )
+    for flag, value in positive_checks:
         if value is not None and value <= 0:
-            parser.error(f"--{name.replace('_', '-')} must be greater than 0")
+            parser.error(f"{flag} must be greater than 0")
     if (
         args.min_capacity is not None
         and args.max_capacity is not None
@@ -2833,7 +2842,7 @@ def _run_grouped_query(args):
         chipset=args.chipset,
         memory_gen=args.memory_gen,
         form_factor=args.form_factor,
-        max_length=args.max_length,
+        max_length_mm=args.max_length,
         gpu_cooling=args.gpu_cooling,
         gpu_chip=args.gpu_chip,
         min_vram=args.min_vram,
@@ -2869,7 +2878,7 @@ def _run_single_query(args):
         chipset=args.chipset,
         memory_gen=args.memory_gen,
         form_factor=args.form_factor,
-        max_length=args.max_length,
+        max_length_mm=args.max_length,
         max_cooler_height=args.max_cooler_height if args.category == "cooler" else None,
         gpu_cooling=args.gpu_cooling,
         gpu_chip=args.gpu_chip,

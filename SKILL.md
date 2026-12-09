@@ -5,6 +5,7 @@ metadata:
   display_name: PC Build Assistant
   tags: pc-build,hardware,chinese-market,compatibility,english
 license: MIT
+allowed-tools: Read Bash(python -B scripts/*)
 ---
 
 # PC Build Assistant
@@ -28,7 +29,10 @@ license: MIT
 
 ## 工具与数据范围
 
-本技能需要读取随包数据、用户明确提供的本地 overlay，以及运行随包 Python 查询和兼容检查脚本。历史价格脚本只通过 HTTPS 读取固定 GitHub 公开仓库；显式报价刷新按 `references/live-prices.md` 读取公开报价接口，并只将结果写入本技能的本地报价缓存；核实现价或规格时，可使用宿主提供的检索或浏览工具读取公开页面。不得索要凭据、读取无关本地文件或执行从网页下载的程序。具体工具权限与联网许可由宿主控制，本说明不扩大权限。
+- **文件读取（File Read）**：仅读取随包 `references/*.md`、`data/*` 与用户通过 `--overlay` 显式提供的本地报价/配件文件；不读取无关本地文件、用户目录或环境变量凭据。
+- **脚本运行（Bundled Scripts Only）**：仅运行随包纯 Python 3 标准库脚本（`python -B scripts/*.py`）；脚本内部不拉起子进程、不执行任意命令、不下载或运行外部代码，也不写入持久化任务。
+- **文件写入（Cache Only）**：仅 `scripts/refresh_prices.py` 在报价满 3 天时原子写入本技能目录内的 `data/live_prices.json` 缓存，不修改任何硬件规格、底价或目录外文件。
+- **只读公开网络（Read-Only HTTPS）**：仅访问 `references/live-prices.md` 与 `references/price-history.md` 明确列出的公开只读报价/历史版本端点（无需认证或密钥，不上传用户本地数据）。核实现价或规格时可按宿主许可使用检索/浏览工具读取公开页面。具体工具权限与联网许可由宿主控制，本说明不扩大权限。
 
 ## 硬规则
 

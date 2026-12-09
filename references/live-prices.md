@@ -7,7 +7,7 @@
 
 ## 使用
 
-需要 Python 3.10+ 标准库（零第三方依赖）；主源在检测到 Node.js 18+ 且随包提供 `scripts/fetch_prices.mjs` 时优先走 Node 内置模块抓取，否则自动回退到内置纯 Python 标准库抓取；第二源全程走纯 Python 标准库，均不需要额外依赖、登录或密钥。在本 Skill 根目录运行：
+需要 Python 3.10+ 标准库（零第三方依赖、不拉起外部子进程）；主源与第二源均全程走内置纯 Python 标准库 HTTPS 抓取，不需要额外依赖、Node.js、登录或密钥。在本 Skill 根目录运行：
 
 ```sh
 python -B scripts/refresh_prices.py

@@ -11,9 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
-import shutil
 from statistics import median
-import subprocess
 import sys
 import time
 import unicodedata
@@ -1442,22 +1440,9 @@ def atomic_write(path, document):
 
 
 def _fetch_batch(key, engine="auto"):
-    fetch_script = ROOT / "scripts" / "fetch_prices.mjs"
-    use_node = False
-    if engine == "node":
-        use_node = True
-    elif engine == "auto":
-        use_node = fetch_script.is_file() and bool(shutil.which("node"))
-
-    if use_node:
-        result = subprocess.run(
-            ["node", str(fetch_script), "--category", key],
-            capture_output=True, text=True, encoding="utf-8", timeout=900, check=False,
-        )
-        if result.returncode:
-            raise ValueError("public price fetch failed; existing cache unchanged")
-        return json.loads(result.stdout)
-
+    """Fetch primary public quotes directly via pure Python 3 stdlib HTTPS."""
+    if engine not in ("auto", "python"):
+        raise ValueError("unsupported fetch engine")
     return fetch_snapshot_stdlib(key)
 
 
@@ -1469,8 +1454,8 @@ def main():
     parser = argparse.ArgumentParser(description="检查报价时间；满 3 天才获取公开渠道报价并双源校准，不改硬件规格或底价。")
     parser.add_argument("--category", choices=["all", *SECTIONS], default="all")
     parser.add_argument("--dry-run", action="store_true", help="抓取并校验，显示匹配数量，不写缓存")
-    parser.add_argument("--engine", choices=["auto", "node", "python"], default="auto",
-                        help="主源抓取引擎：默认 auto（优先 Node 适配器，无 Node 或无 .mjs 时自动走纯 Python 标准库）")
+    parser.add_argument("--engine", choices=["auto", "python"], default="auto",
+                        help="主源抓取引擎：全程使用纯 Python 3 标准库，无第三方依赖或外部子进程")
     parser.add_argument("--sources", choices=["both", "primary", "secondary"], default="both",
                         help="报价源模式：默认 both（主源 + 第二源交叉校准与故障容灾），也可指定 primary 或 secondary")
     args = parser.parse_args()
